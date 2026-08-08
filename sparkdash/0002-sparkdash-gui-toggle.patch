@@ -1,0 +1,209 @@
+diff --git a/server/index.js b/server/index.js
+index 4d6de7a..9e949b5 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -1121,6 +1121,61 @@ app.post("/api/sparks/:id/wake", async (req, res) => {
+   }
+ });
+ 
++// ─── GUI toggle (headless <-> desktop via /usr/local/bin/spark-gui) ───
++// Local customization: switches the GNOME desktop on a DGX Spark by driving
++// the spark-gui helper over SSH (set-default + isolate multi-user/graphical).
++const SPARK_GUI_CMD = "sudo -n /usr/local/bin/spark-gui";
++
++function parseGuiStatus(output) {
++  const text = String(output || "");
++  const target = (/(?:默认启动目标|默认目标|default target)\s*[:：为]?\s*(\S+)/i.exec(text) || [])[1] || null;
++  const dm = (/display-manager:\s*(\S+)/i.exec(text) || [])[1] || null;
++  const mode =
++    target === "multi-user.target"
++      ? "headless"
++      : target === "graphical.target"
++        ? "desktop"
++        : dm === "active"
++          ? "desktop"
++          : dm === "inactive"
++            ? "headless"
++            : "unknown";
++  return { mode, defaultTarget: target, displayManager: dm };
++}
++
++app.get("/api/sparks/:id/gui", async (req, res) => {
++  try {
++    const spark = registry.getSpark(req.params.id);
++    if (!spark) return res.status(404).json({ error: "Spark not found" });
++    const out = await sshExec(spark, `${SPARK_GUI_CMD} status`, { timeoutMs: 10000 });
++    res.json({ success: true, ...parseGuiStatus(out) });
++  } catch (err) {
++    const msg = err.message || String(err);
++    res.status(500).json({ error: `spark-gui status failed: ${msg}` });
++  }
++});
++
++app.post("/api/sparks/:id/gui", async (req, res) => {
++  try {
++    const spark = registry.getSpark(req.params.id);
++    if (!spark) return res.status(404).json({ error: "Spark not found" });
++    const action = req.body?.action;
++    if (action !== "on" && action !== "off") {
++      return res.status(400).json({ error: "action must be 'on' (desktop) or 'off' (headless)" });
++    }
++    const out = await sshExec(spark, `${SPARK_GUI_CMD} ${action}`, { timeoutMs: 25000 });
++    const status = parseGuiStatus(out);
++    res.json({
++      success: true,
++      message: action === "off" ? "Desktop disabled — headless mode" : "Desktop enabled",
++      ...status,
++    });
++  } catch (err) {
++    const msg = err.message || String(err);
++    res.status(500).json({ error: `spark-gui switch failed: ${msg}` });
++  }
++});
++
+ // ─── Static files (built frontend) ───────────────────────
+ const distDir = path.join(ROOT, "dist");
+ const indexHtml = path.join(distDir, "index.html");
+diff --git a/src/api/client.ts b/src/api/client.ts
+index d9aafe4..16a0b91 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -338,6 +338,29 @@ export function wakeAllSparks(): Promise<BatchPowerResult> {
+   return apiFetch("/api/sparks/wake-all", { method: "POST" });
+ }
+ 
++// ─── GUI toggle (headless <-> desktop, host script: spark-gui) ───
++export interface GuiStatus {
++  success?: boolean;
++  mode: "headless" | "desktop" | "unknown";
++  defaultTarget?: string | null;
++  displayManager?: string | null;
++  message?: string;
++  error?: string;
++}
++
++/** Query the desktop/headless state of a Spark (host script: spark-gui). */
++export function fetchGuiStatus(id: string): Promise<GuiStatus> {
++  return apiFetch(`/api/sparks/${id}/gui`);
++}
++
++/** Switch a Spark between desktop ('on') and headless ('off'). */
++export function setGuiMode(id: string, action: "on" | "off"): Promise<GuiStatus> {
++  return apiFetch(`/api/sparks/${id}/gui`, {
++    method: "POST",
++    body: JSON.stringify({ action }),
++  });
++}
++
+ // ─── Global settings ──────────────────────────────────────
+ export function fetchSettings(): Promise<Settings> {
+   return apiFetch("/api/settings");
+diff --git a/src/components/SparkPage/SparkHeader.tsx b/src/components/SparkPage/SparkHeader.tsx
+index fcbf2f1..9ed4d98 100644
+--- a/src/components/SparkPage/SparkHeader.tsx
++++ b/src/components/SparkPage/SparkHeader.tsx
+@@ -1,9 +1,9 @@
+-import { useState } from "react";
++import { useEffect, useState } from "react";
+ import type { SparkSnapshot } from "../../api/types";
+ import { resolveSparkRole } from "../../api/sparkRole";
+-import { shutdownSpark, wakeSpark } from "../../api/client";
++import { fetchGuiStatus, setGuiMode, shutdownSpark, wakeSpark } from "../../api/client";
+ import { ConfirmShutdownDialog } from "../ConfirmShutdownDialog";
+-import { EditIcon, PowerOffIcon, PowerOnIcon } from "../ui/icons";
++import { EditIcon, MonitorIcon, PowerOffIcon, PowerOnIcon } from "../ui/icons";
+ 
+ interface SparkHeaderProps {
+   spark: SparkSnapshot;
+@@ -28,6 +28,46 @@ export function SparkHeader({ spark, onEdit }: SparkHeaderProps) {
+   const [powerLoading, setPowerLoading] = useState(false);
+   const [powerMsg, setPowerMsg] = useState<{ text: string; tone: "ok" | "err" } | null>(null);
+   const [shutdownOpen, setShutdownOpen] = useState(false);
++  const [guiMode, setGuiModeState] = useState<"headless" | "desktop" | "unknown" | null>(null);
++  const [guiLoading, setGuiLoading] = useState(false);
++
++  // Local customization: query headless/desktop state via spark-gui on the host.
++  useEffect(() => {
++    if (!online) {
++      setGuiModeState(null);
++      return;
++    }
++    let cancelled = false;
++    fetchGuiStatus(spark.id)
++      .then((s) => {
++        if (!cancelled) setGuiModeState(s.mode);
++      })
++      .catch(() => {
++        if (!cancelled) setGuiModeState(null);
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [spark.id, online]);
++
++  async function handleGuiToggle() {
++    const action = guiMode === "desktop" ? "off" : "on";
++    setGuiLoading(true);
++    setPowerMsg(null);
++    try {
++      const res = await setGuiMode(spark.id, action);
++      setGuiModeState(res.mode);
++      setPowerMsg({ text: res.message || "GUI mode switched", tone: "ok" });
++    } catch (err: unknown) {
++      setPowerMsg({
++        text: err instanceof Error ? err.message : "GUI switch failed",
++        tone: "err",
++      });
++    } finally {
++      setGuiLoading(false);
++      setTimeout(() => setPowerMsg(null), 5000);
++    }
++  }
+ 
+   async function handleShutdown() {
+     setPowerLoading(true);
+@@ -130,6 +170,22 @@ export function SparkHeader({ spark, onEdit }: SparkHeaderProps) {
+             {powerMsg.text}
+           </span>
+         )}
++        {online && guiMode && (
++          <button
++            type="button"
++            onClick={() => void handleGuiToggle()}
++            disabled={guiLoading || powerLoading}
++            title={
++              guiMode === "desktop"
++                ? "Desktop running — click for headless mode (frees memory; host script: spark-gui)"
++                : "Headless mode — click to start the desktop (host script: spark-gui)"
++            }
++            className="flex items-center gap-1.5 rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-[11px] text-muted transition-colors hover:bg-accent/20 hover:text-accent disabled:opacity-50"
++          >
++            <MonitorIcon className="h-3 w-3" />
++            {guiLoading ? "…" : guiMode === "desktop" ? "GUI on" : "Headless"}
++          </button>
++        )}
+         {online ? (
+           <button
+             type="button"
+diff --git a/src/components/ui/icons.tsx b/src/components/ui/icons.tsx
+index 8a450f7..ab6c418 100644
+--- a/src/components/ui/icons.tsx
++++ b/src/components/ui/icons.tsx
+@@ -225,6 +225,17 @@ export function InfoIcon({ className = "" }: { className?: string }) {
+   );
+ }
+ 
++/** Desktop monitor — used for the headless/desktop GUI toggle. */
++export function MonitorIcon({ className = "" }: { className?: string }) {
++  return (
++    <svg {...baseProps(className)}>
++      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
++      <line x1="8" y1="21" x2="16" y2="21" />
++      <line x1="12" y1="17" x2="12" y2="21" />
++    </svg>
++  );
++}
++
+ /** Sun burst — used for Wake-on-LAN (distinct from PowerOffIcon). */
+ export function PowerOnIcon({ className = "" }: { className?: string }) {
+   return (

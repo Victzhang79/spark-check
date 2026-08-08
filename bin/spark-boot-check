@@ -1,0 +1,85 @@
+#!/bin/bash
+# spark-boot-check — DGX Spark 开机自检 (headless 推理节点)
+# 用途: 重启/OTA 更新后一键验证: 固定IP / 无头模式 / 模型自启 / SSH / Dashboard
+# 用法:
+#   spark-boot-check              单次检查, 任一失败退出码 1
+#   spark-boot-check --wait [秒]  模型 API 未就绪时重试等待 (默认 180s), 适合刚开机就跑
+# 远程:  ssh jetson 'spark-boot-check'  或  ssh jetson 'spark-boot-check --wait'
+
+set -uo pipefail
+
+WAIT=0
+if [ "${1:-}" = "--wait" ]; then WAIT="${2:-180}"; fi
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); printf "  \033[32m✓\033[0m %s\n" "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf "  \033[31m✗\033[0m %s\n" "$1"; }
+hdr()  { printf "\n== %s ==\n" "$1"; }
+
+EXPECT_IP="${SPARK_LAN_IP:-$(ip -4 -br addr show enP7s7 2>/dev/null | awk '{print $3}' | cut -d/ -f1)}"
+EXPECT_IP="${EXPECT_IP:-192.168.50.6}"
+MODEL_PORT=8888
+DASH_PORT=11000
+
+hdr "1. 固定 IP (enP7s7 = $EXPECT_IP)"
+ip -4 -br addr show enP7s7 2>/dev/null | grep -q "$EXPECT_IP/" \
+  && ok "enP7s7: $(ip -4 -br addr show enP7s7 | awk '{print $3}')" \
+  || bad "enP7s7 IP 异常: $(ip -4 -br addr show enP7s7 2>/dev/null || echo '接口不存在')"
+
+hdr "2. 无头模式 (multi-user.target, 桌面不启动)"
+[ "$(systemctl get-default)" = "multi-user.target" ] \
+  && ok "默认目标: multi-user.target" \
+  || bad "默认目标: $(systemctl get-default) (应为 multi-user.target, 修复: sudo spark-gui off)"
+[ "$(systemctl is-active display-manager.service 2>/dev/null)" = "inactive" ] \
+  && ok "display-manager: inactive" \
+  || bad "display-manager: $(systemctl is-active display-manager.service 2>/dev/null) (桌面在跑!)"
+# 注意用 [g] 防止匹配到自身命令行; pgrep -c 计数为 0 时退出码 1 但已输出 "0", 故用 || true
+N_GUI=$(pgrep -c -f "[g]dm3|[g]nome-shell|[X]org|[X]wayland" 2>/dev/null || true)
+[ "$N_GUI" = "0" ] && ok "桌面进程数: 0" || bad "桌面进程数: $N_GUI"
+
+hdr "3. 模型推理服务 (ds4-serve :$MODEL_PORT)"
+[ "$(systemctl is-active ds4-serve.service)" = "active" ] \
+  && ok "ds4-serve.service: active" \
+  || bad "ds4-serve.service: $(systemctl is-active ds4-serve.service) (修复: sudo systemctl restart ds4-serve)"
+ss -tln | grep -q "0.0.0.0:$MODEL_PORT " \
+  && ok "端口 $MODEL_PORT 监听在 0.0.0.0 (局域网可达)" \
+  || bad "端口 $MODEL_PORT 未监听 (模型可能仍在加载)"
+
+check_model_api() { curl -s --max-time 5 "http://127.0.0.1:$MODEL_PORT/v1/models" 2>/dev/null | grep -q '"deepseek'; }
+if check_model_api; then
+  ok "模型 API /v1/models 已响应"
+elif [ "$WAIT" -gt 0 ]; then
+  printf "  … 模型加载中, 最多等待 %ss" "$WAIT"
+  elapsed=0
+  while [ "$elapsed" -lt "$WAIT" ]; do
+    sleep 5; elapsed=$((elapsed+5)); printf "."
+    if check_model_api; then printf "\n"; ok "模型 API 就绪 (等待 ${elapsed}s)"; break; fi
+  done
+  [ "$elapsed" -ge "$WAIT" ] && { printf "\n"; bad "等待 ${WAIT}s 后模型 API 仍未响应, 查日志: sudo journalctl -u ds4-serve -n 50"; }
+else
+  bad "模型 API 未响应 (刚开机可用 --wait 等待加载, 或查: sudo journalctl -u ds4-serve -n 50)"
+fi
+
+hdr "4. SSH 远程接入 (:22, socket 激活)"
+[ "$(systemctl is-active ssh.socket)" = "active" ] && ok "ssh.socket: active" || bad "ssh.socket: $(systemctl is-active ssh.socket)"
+ss -tln | grep -q "0.0.0.0:22 " && ok "端口 22 监听在 0.0.0.0" || bad "端口 22 未监听"
+
+hdr "5. DGX Dashboard (:$DASH_PORT 本地 + LAN 转发)"
+ss -tln | grep -q "127.0.0.1:$DASH_PORT " \
+  && ok "dashboard-service: 127.0.0.1:$DASH_PORT" \
+  || bad "dashboard-service 未监听 (sudo systemctl restart dgx-dashboard)"
+ss -tln | grep -q "$EXPECT_IP:$DASH_PORT " \
+  && ok "LAN 转发: http://$EXPECT_IP:$DASH_PORT/" \
+  || bad "LAN 转发未生效 (sudo systemctl restart dgx-dashboard-lan)"
+
+hdr "6. 定制工具"
+[ -x /usr/local/bin/spark-gui ] && ok "spark-gui 开关在位" || bad "/usr/local/bin/spark-gui 丢失!"
+
+printf "\n==============================\n"
+if [ "$FAIL" = 0 ]; then
+  printf "\033[32m全部 %d 项检查通过\033[0m  (uptime: %s)\n" "$PASS" "$(uptime -p)"
+  exit 0
+else
+  printf "\033[31m%d 项失败, %d 项通过\033[0m\n" "$FAIL" "$PASS"
+  exit 1
+fi

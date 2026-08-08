@@ -1,0 +1,13 @@
+diff --git a/server/collectors/SystemCollector.js b/server/collectors/SystemCollector.js
+index 15edcbe..6d1b575 100644
+--- a/server/collectors/SystemCollector.js
++++ b/server/collectors/SystemCollector.js
+@@ -1044,7 +1044,7 @@ export class SystemCollector {
+     try {
+       // Include root (/); exclude pseudo filesystems via -x and type filter
+       const cmd =
+-        "df -l -B1 -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs -x proc -x sysfs -x devpts -x cgroup -x cgroup2 2>/dev/null";
++        "df -l -B1 -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs -x proc -x sysfs -x devpts -x cgroup -x cgroup2 -x fuse 2>/dev/null || true";
+       const output = await sshExec(this.spark, cmd);
+       const lines = output.trim().split("\n").slice(1); // Skip header
+       const disks = [];

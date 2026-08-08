@@ -1,0 +1,65 @@
+#!/bin/bash
+# spark-gui — DGX Spark 桌面环境开关 (headless <-> desktop)
+# 用法:
+#   spark-gui status   查看当前模式
+#   spark-gui off      关闭桌面: 默认目标改为 multi-user.target 并立即切到纯命令行 (释放显存/内存)
+#   spark-gui on       恢复桌面: 默认目标改为 graphical.target 并立即启动 GDM/GNOME
+# 说明: 不卸载任何软件, 只切换 systemd 默认启动目标, 随时可逆。
+
+set -euo pipefail
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+
+gui_procs() { pgrep -c -f 'gdm3|gnome-shell|Xorg|Xwayland' 2>/dev/null || true; }
+
+mem_summary() {
+    awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "内存: 总共 %.1fG / 可用 %.1fG / 已用 %.1fG\n", t/1048576, a/1048576, (t-a)/1048576}' /proc/meminfo
+}
+
+dashboard_hint() {
+    cat <<'EOF'
+
+== Headless 访问 DGX Dashboard ==
+在你自己的电脑上执行 SSH 隧道:
+    ssh -L 11000:localhost:11000 nvidia@192.168.50.6
+保持该连接, 然后浏览器打开:
+    http://localhost:11000
+EOF
+}
+
+case "${1:-status}" in
+  status)
+    echo "默认启动目标 : $(systemctl get-default)"
+    echo "display-manager: $(systemctl is-active display-manager.service 2>/dev/null || true)"
+    echo "graphical.target: $(systemctl is-active graphical.target 2>/dev/null || true)"
+    echo "桌面进程数   : $(gui_procs)"
+    mem_summary
+    if [ "$(systemctl get-default)" = "multi-user.target" ]; then dashboard_hint; fi
+    ;;
+  off|headless)
+    echo ">> 设置默认启动目标为 multi-user.target (开机进入纯命令行)"
+    $SUDO systemctl set-default multi-user.target
+    echo ">> 立即切换到命令行模式 (本地 GUI 会话将被结束)"
+    $SUDO systemctl isolate multi-user.target
+    sleep 2
+    echo ">> 完成. 当前状态:"
+    echo "   默认目标: $(systemctl get-default) / display-manager: $(systemctl is-active display-manager.service 2>/dev/null || true) / 桌面进程数: $(gui_procs)"
+    mem_summary
+    dashboard_hint
+    ;;
+  on|desktop)
+    echo ">> 设置默认启动目标为 graphical.target (开机进入桌面)"
+    $SUDO systemctl set-default graphical.target
+    echo ">> 立即启动桌面环境"
+    $SUDO systemctl isolate graphical.target
+    sleep 2
+    echo ">> 完成. 当前状态:"
+    echo "   默认目标: $(systemctl get-default) / display-manager: $(systemctl is-active display-manager.service 2>/dev/null || true)"
+    mem_summary
+    ;;
+  *)
+    echo "用法: spark-gui [status|off|on]" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,14 @@
+[Unit]
+Description=DGX Dashboard LAN relay (__LAN_IP__:11000 -> 127.0.0.1:11000)
+After=dgx-dashboard.service network-online.target
+Wants=network-online.target
+
+[Service]
+# 注意: 必须绑具体 LAN IP, 不能绑 0.0.0.0 — 会与 dashboard-service 的
+# 127.0.0.1:11000 冲突 (EADDRINUSE)。install.sh 会把 __LAN_IP__ 替换为本机 IP。
+ExecStart=/usr/bin/socat TCP-LISTEN:11000,fork,reuseaddr,bind=__LAN_IP__ TCP:127.0.0.1:11000
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
