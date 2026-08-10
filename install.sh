@@ -41,9 +41,10 @@ fi
 [ -z "$LAN_IP" ] && { echo "!! 无法探测 LAN IP, 请用 --ip 指定" >&2; exit 1; }
 echo ">> LAN IP: $LAN_IP"
 
-echo ">> 安装 spark-gui / spark-boot-check 到 /usr/local/bin"
+echo ">> 安装 spark-gui / spark-boot-check / spark-bluetooth 到 /usr/local/bin"
 install -m 0755 "$SRC_DIR/bin/spark-gui" /usr/local/bin/spark-gui
 install -m 0755 "$SRC_DIR/bin/spark-boot-check" /usr/local/bin/spark-boot-check
+install -m 0755 "$SRC_DIR/bin/spark-bluetooth" /usr/local/bin/spark-bluetooth
 
 if [ "$INSTALL_RELAY" = 1 ]; then
   if ! command -v socat >/dev/null; then
@@ -63,5 +64,6 @@ SPARK_LAN_IP="$LAN_IP" /usr/local/bin/spark-boot-check || true
 echo
 echo "常用命令:"
 echo "  spark-gui status|off|on     桌面开关 (headless <-> desktop)"
+echo "  spark-bluetooth status|off|on  蓝牙开关 (有线/无头场景)"
 echo "  spark-boot-check [--wait]   开机自检"
 echo "  DGX Dashboard:              http://$LAN_IP:11000/"

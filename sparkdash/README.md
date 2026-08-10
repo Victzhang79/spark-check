@@ -8,8 +8,9 @@
 |---|---|---|
 | `0001-systemcollector-df-fuse.patch` | `df -l` 磁盘采集加 `-x fuse` 排除和 `\|\| true` 容错（fuse 挂载在 DGX Spark 上会导致 df 报错） | `server/collectors/SystemCollector.js` |
 | `0002-sparkdash-gui-toggle.patch` | 节点页头部加 **headless/desktop GUI 开关按钮**：后端 `/api/sparks/:id/gui` GET/POST 路由（SSH 到节点执行 `spark-gui`）+ 前端按钮/图标/API 客户端 | `server/index.js`、`src/api/client.ts`、`src/components/SparkPage/SparkHeader.tsx`、`src/components/ui/icons.tsx` |
+| `0003-sparkdash-bluetooth-toggle.patch` | 节点页头部加**蓝牙开关按钮**：后端 `/api/sparks/:id/bluetooth` GET/POST 路由（SSH 到节点执行 `spark-bluetooth`）+ 前端按钮/BluetoothIcon/API 客户端。有线直连的推理节点可一键关蓝牙释放内存，随时可逆 | 同 0002 四个文件 |
 
-前置依赖：目标 Spark 节点上已安装本仓库的 `spark-gui`（`/usr/local/bin/spark-gui`），且 sparkDash 容器配置了到该节点的 SSH key 免密登录、节点 sudo 为 NOPASSWD。
+前置依赖：目标 Spark 节点上已安装本仓库的 `spark-gui`（`/usr/local/bin/spark-gui`）和 `spark-bluetooth`（`/usr/local/bin/spark-bluetooth`），且 sparkDash 容器配置了到该节点的 SSH key 免密登录、节点 sudo 为 NOPASSWD。
 
 ## 应用方式
 
@@ -17,6 +18,7 @@
 cd sparkDash/repo
 git apply ../0001-systemcollector-df-fuse.patch
 git apply ../0002-sparkdash-gui-toggle.patch   # 或 git apply --3way 容忍行号漂移
+git apply ../0003-sparkdash-bluetooth-toggle.patch
 # 重新构建镜像并重建容器（前端 dist 和 server 都打进镜像）
 docker build -t sparkdash:latest .
 ```

@@ -1,0 +1,45 @@
+#!/bin/bash
+# spark-bluetooth — DGX Spark 蓝牙开关 (有线直连/无头推理场景)
+# 用法:
+#   spark-bluetooth status   查看蓝牙服务状态
+#   spark-bluetooth off      关闭并禁用蓝牙 (disable --now, 释放内存/后台活动)
+#   spark-bluetooth on       重新启用蓝牙
+# 说明: 只动 bluetooth.service, 不卸载任何软件, 随时可逆。
+#       设计给 sparkDash 远程驱动: sudo -n /usr/local/bin/spark-bluetooth
+
+set -euo pipefail
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+
+state() {
+    # 输出保持机器可解析: "bluetooth.service: <active>/<enabled>"
+    local active enabled
+    active=$(systemctl is-active bluetooth.service 2>/dev/null || true)
+    enabled=$(systemctl is-enabled bluetooth.service 2>/dev/null || true)
+    echo "bluetooth.service: ${active:-unknown}/${enabled:-unknown}"
+}
+
+case "${1:-status}" in
+  status)
+    state
+    ;;
+  off)
+    echo ">> 关闭并禁用蓝牙 (disable --now bluetooth.service)"
+    $SUDO systemctl disable --now bluetooth.service
+    sleep 1
+    state
+    echo ">> 蓝牙已关闭 (恢复: spark-bluetooth on)"
+    ;;
+  on)
+    echo ">> 启用蓝牙 (enable --now bluetooth.service)"
+    $SUDO systemctl enable --now bluetooth.service
+    sleep 1
+    state
+    echo ">> 蓝牙已开启"
+    ;;
+  *)
+    echo "用法: spark-bluetooth [status|off|on]" >&2
+    exit 1
+    ;;
+esac

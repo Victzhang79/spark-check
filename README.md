@@ -9,6 +9,7 @@ NVIDIA DGX Spark 无头（headless）推理节点工具集：桌面环境开关�
 | 组件 | 位置 | 作用 |
 |---|---|---|
 | `spark-gui` | `bin/` | GNOME 桌面开关：`status` / `off`（headless）/ `on`（desktop）。只切 systemd 默认目标，不卸载任何软件，随时可逆 |
+| `spark-bluetooth` | `bin/` | 蓝牙开关：`status` / `off` / `on`。有线直连的无头推理节点可关掉蓝牙释放内存，只动 bluetooth.service，随时可逆 |
 | `spark-boot-check` | `bin/` | 开机自检 12 项：固定 IP / 无头模式 / 模型推理服务 / SSH / Dashboard / 定制工具，✓/✗ 输出带修复提示 |
 | `dgx-dashboard-lan.service` | `systemd/` | socat 转发，把只绑 127.0.0.1 的 DGX Dashboard 暴露到局域网 |
 | `sparkdash/` | — | sparkDash 监控面板的本地定制补丁（GUI 开关按钮等）+ 上游更新自动重放脚本 |

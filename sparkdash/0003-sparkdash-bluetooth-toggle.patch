@@ -1,0 +1,210 @@
+diff --git a/server/index.js b/server/index.js
+index 9e949b5..d5bf070 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -1176,6 +1176,58 @@ app.post("/api/sparks/:id/gui", async (req, res) => {
+   }
+ });
+ 
++// ─── Bluetooth toggle (via /usr/local/bin/spark-bluetooth) ───
++// Local customization: switches bluetooth.service on a DGX Spark by driving
++// the spark-bluetooth helper over SSH (disable --now / enable --now).
++const SPARK_BT_CMD = "sudo -n /usr/local/bin/spark-bluetooth";
++
++function parseBluetoothStatus(output) {
++  const text = String(output || "");
++  const m = /bluetooth\.service\s*[:：]\s*(\S+)\/(\S+)/i.exec(text);
++  const active = (m && m[1]) || null;
++  const enabled = (m && m[2]) || null;
++  const state =
++    active === "active"
++      ? "on"
++      : active === "inactive" || active === "failed"
++        ? "off"
++        : "unknown";
++  return { state, active, enabled };
++}
++
++app.get("/api/sparks/:id/bluetooth", async (req, res) => {
++  try {
++    const spark = registry.getSpark(req.params.id);
++    if (!spark) return res.status(404).json({ error: "Spark not found" });
++    const out = await sshExec(spark, `${SPARK_BT_CMD} status`, { timeoutMs: 10000 });
++    res.json({ success: true, ...parseBluetoothStatus(out) });
++  } catch (err) {
++    const msg = err.message || String(err);
++    res.status(500).json({ error: `spark-bluetooth status failed: ${msg}` });
++  }
++});
++
++app.post("/api/sparks/:id/bluetooth", async (req, res) => {
++  try {
++    const spark = registry.getSpark(req.params.id);
++    if (!spark) return res.status(404).json({ error: "Spark not found" });
++    const action = req.body?.action;
++    if (action !== "on" && action !== "off") {
++      return res.status(400).json({ error: "action must be 'on' or 'off'" });
++    }
++    const out = await sshExec(spark, `${SPARK_BT_CMD} ${action}`, { timeoutMs: 25000 });
++    const status = parseBluetoothStatus(out);
++    res.json({
++      success: true,
++      message: action === "off" ? "Bluetooth disabled" : "Bluetooth enabled",
++      ...status,
++    });
++  } catch (err) {
++    const msg = err.message || String(err);
++    res.status(500).json({ error: `spark-bluetooth switch failed: ${msg}` });
++  }
++});
++
+ // ─── Static files (built frontend) ───────────────────────
+ const distDir = path.join(ROOT, "dist");
+ const indexHtml = path.join(distDir, "index.html");
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 16a0b91..2ced143 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -361,6 +361,29 @@ export function setGuiMode(id: string, action: "on" | "off"): Promise<GuiStatus>
+   });
+ }
+ 
++// ─── Bluetooth toggle (host script: spark-bluetooth) ───
++export interface BluetoothStatus {
++  success?: boolean;
++  state: "on" | "off" | "unknown";
++  active?: string | null;
++  enabled?: string | null;
++  message?: string;
++  error?: string;
++}
++
++/** Query the bluetooth.service state of a Spark (host script: spark-bluetooth). */
++export function fetchBluetoothStatus(id: string): Promise<BluetoothStatus> {
++  return apiFetch(`/api/sparks/${id}/bluetooth`);
++}
++
++/** Switch a Spark's bluetooth.service 'on' or 'off'. */
++export function setBluetooth(id: string, action: "on" | "off"): Promise<BluetoothStatus> {
++  return apiFetch(`/api/sparks/${id}/bluetooth`, {
++    method: "POST",
++    body: JSON.stringify({ action }),
++  });
++}
++
+ // ─── Global settings ──────────────────────────────────────
+ export function fetchSettings(): Promise<Settings> {
+   return apiFetch("/api/settings");
+diff --git a/src/components/SparkPage/SparkHeader.tsx b/src/components/SparkPage/SparkHeader.tsx
+index 9ed4d98..483beee 100644
+--- a/src/components/SparkPage/SparkHeader.tsx
++++ b/src/components/SparkPage/SparkHeader.tsx
+@@ -1,9 +1,9 @@
+ import { useEffect, useState } from "react";
+ import type { SparkSnapshot } from "../../api/types";
+ import { resolveSparkRole } from "../../api/sparkRole";
+-import { fetchGuiStatus, setGuiMode, shutdownSpark, wakeSpark } from "../../api/client";
++import { fetchBluetoothStatus, fetchGuiStatus, setBluetooth, setGuiMode, shutdownSpark, wakeSpark } from "../../api/client";
+ import { ConfirmShutdownDialog } from "../ConfirmShutdownDialog";
+-import { EditIcon, MonitorIcon, PowerOffIcon, PowerOnIcon } from "../ui/icons";
++import { BluetoothIcon, EditIcon, MonitorIcon, PowerOffIcon, PowerOnIcon } from "../ui/icons";
+ 
+ interface SparkHeaderProps {
+   spark: SparkSnapshot;
+@@ -30,6 +30,8 @@ export function SparkHeader({ spark, onEdit }: SparkHeaderProps) {
+   const [shutdownOpen, setShutdownOpen] = useState(false);
+   const [guiMode, setGuiModeState] = useState<"headless" | "desktop" | "unknown" | null>(null);
+   const [guiLoading, setGuiLoading] = useState(false);
++  const [btState, setBtState] = useState<"on" | "off" | "unknown" | null>(null);
++  const [btLoading, setBtLoading] = useState(false);
+ 
+   // Local customization: query headless/desktop state via spark-gui on the host.
+   useEffect(() => {
+@@ -50,6 +52,44 @@ export function SparkHeader({ spark, onEdit }: SparkHeaderProps) {
+     };
+   }, [spark.id, online]);
+ 
++  // Local customization: query bluetooth.service state via spark-bluetooth on the host.
++  useEffect(() => {
++    if (!online) {
++      setBtState(null);
++      return;
++    }
++    let cancelled = false;
++    fetchBluetoothStatus(spark.id)
++      .then((s) => {
++        if (!cancelled) setBtState(s.state);
++      })
++      .catch(() => {
++        if (!cancelled) setBtState(null);
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [spark.id, online]);
++
++  async function handleBtToggle() {
++    const action = btState === "on" ? "off" : "on";
++    setBtLoading(true);
++    setPowerMsg(null);
++    try {
++      const res = await setBluetooth(spark.id, action);
++      setBtState(res.state);
++      setPowerMsg({ text: res.message || "Bluetooth switched", tone: "ok" });
++    } catch (err: unknown) {
++      setPowerMsg({
++        text: err instanceof Error ? err.message : "Bluetooth switch failed",
++        tone: "err",
++      });
++    } finally {
++      setBtLoading(false);
++      setTimeout(() => setPowerMsg(null), 5000);
++    }
++  }
++
+   async function handleGuiToggle() {
+     const action = guiMode === "desktop" ? "off" : "on";
+     setGuiLoading(true);
+@@ -186,6 +226,22 @@ export function SparkHeader({ spark, onEdit }: SparkHeaderProps) {
+             {guiLoading ? "…" : guiMode === "desktop" ? "GUI on" : "Headless"}
+           </button>
+         )}
++        {online && btState && (
++          <button
++            type="button"
++            onClick={() => void handleBtToggle()}
++            disabled={btLoading || powerLoading}
++            title={
++              btState === "on"
++                ? "Bluetooth running — click to disable (frees memory; host script: spark-bluetooth)"
++                : "Bluetooth off — click to enable (host script: spark-bluetooth)"
++            }
++            className="flex items-center gap-1.5 rounded-md border border-border bg-surface-elevated px-3 py-1.5 text-[11px] text-muted transition-colors hover:bg-accent/20 hover:text-accent disabled:opacity-50"
++          >
++            <BluetoothIcon className="h-3 w-3" />
++            {btLoading ? "…" : btState === "on" ? "BT on" : "BT off"}
++          </button>
++        )}
+         {online ? (
+           <button
+             type="button"
+diff --git a/src/components/ui/icons.tsx b/src/components/ui/icons.tsx
+index ab6c418..a269fdc 100644
+--- a/src/components/ui/icons.tsx
++++ b/src/components/ui/icons.tsx
+@@ -236,6 +236,15 @@ export function MonitorIcon({ className = "" }: { className?: string }) {
+   );
+ }
+ 
++/** Bluetooth rune — used for the bluetooth.service toggle. */
++export function BluetoothIcon({ className = "" }: { className?: string }) {
++  return (
++    <svg {...baseProps(className)}>
++      <polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5" />
++    </svg>
++  );
++}
++
+ /** Sun burst — used for Wake-on-LAN (distinct from PowerOffIcon). */
+ export function PowerOnIcon({ className = "" }: { className?: string }) {
+   return (
