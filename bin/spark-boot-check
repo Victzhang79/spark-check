@@ -5,7 +5,7 @@
 #   spark-boot-check              单次检查, 任一失败退出码 1
 #   spark-boot-check --wait [秒]  模型 API 未就绪时重试等待 (默认 180s), 适合刚开机就跑
 # 远程:  ssh jetson 'spark-boot-check'  或  ssh sparkb 'spark-boot-check --wait'
-# 角色自动识别: 有 tf-glm53.service = A(head, 查 8888+API); 否则 = B(worker, 只查容器)
+# 角色自动识别: 有 dsv41-1214-tensorfold.service = A(head, 查 8888+API); 否则 = B(worker, 只查容器)
 
 set -uo pipefail
 
@@ -24,11 +24,12 @@ EXPECT_CX7="${EXPECT_CX7:-192.168.100.11}"
 MODEL_PORT=8888
 COMFY_PORT=8188
 DASH_PORT=11000
-TF_CONTAINER=glm53-flash-tf
+TF_CONTAINER=dsv41-1017-exl3-tf   # 1214 配方沿用 1017 容器名, 勿改
+TF_UNIT=dsv41-1214-tensorfold.service
 
-# 角色识别: A(head) 装了 tf-glm53.service (TensorFold 双机栈, 2026-10-07 切换)
+# 角色识别: A(head) 装了 dsv41-1214-tensorfold.service (TensorFold 双机栈, 2026-12-15 起 1214/DERISKED)
 IS_HEAD=0
-systemctl list-unit-files tf-glm53.service >/dev/null 2>&1 && IS_HEAD=1
+systemctl list-unit-files "$TF_UNIT" >/dev/null 2>&1 && IS_HEAD=1
 
 hdr "1. 固定 IP (enP7s7 = $EXPECT_IP)"
 ip -4 -br addr show enP7s7 2>/dev/null | grep -q "$EXPECT_IP/" \
@@ -51,18 +52,18 @@ hdr "3. 无头模式 (multi-user.target, 桌面不启动)"
 N_GUI=$(pgrep -c -f "[g]dm3|[g]nome-shell|[X]org|[X]wayland" 2>/dev/null || true)
 [ "$N_GUI" = "0" ] && ok "桌面进程数: 0" || bad "桌面进程数: $N_GUI"
 
-hdr "4. 推理服务 (双机 TensorFold GLM-5.3-Flash EXL3, TP=2, head :$MODEL_PORT)"
+hdr "4. 推理服务 (双机 TensorFold DS-V4.1-Flash-1214, TP=2, head :$MODEL_PORT)"
 if [ "$IS_HEAD" = "1" ]; then
-  [ "$(systemctl is-enabled tf-glm53.service 2>/dev/null)" = "enabled" ] \
-    && ok "tf-glm53.service: enabled (开机自启)" \
-    || bad "tf-glm53.service: $(systemctl is-enabled tf-glm53.service 2>/dev/null) (修复: sudo systemctl enable tf-glm53)"
-  [ "$(systemctl is-active tf-glm53.service)" = "active" ] \
-    && ok "tf-glm53.service: active" \
-    || bad "tf-glm53.service: $(systemctl is-active tf-glm53.service) (修复: sudo systemctl restart tf-glm53)"
+  [ "$(systemctl is-enabled $TF_UNIT 2>/dev/null)" = "enabled" ] \
+    && ok "$TF_UNIT: enabled (开机自启)" \
+    || bad "$TF_UNIT: $(systemctl is-enabled $TF_UNIT 2>/dev/null) (修复: sudo systemctl enable $TF_UNIT)"
+  [ "$(systemctl is-active $TF_UNIT)" = "active" ] \
+    && ok "$TF_UNIT: active" \
+    || bad "$TF_UNIT: $(systemctl is-active $TF_UNIT) (修复: sudo systemctl restart $TF_UNIT)"
 fi
 docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$TF_CONTAINER" \
   && ok "TensorFold 容器 $TF_CONTAINER: running ($([ "$IS_HEAD" = "1" ] && echo head || echo worker))" \
-  || bad "TensorFold 容器未运行 (A 上修复: sudo systemctl restart tf-glm53)"
+  || bad "TensorFold 容器未运行 (A 上修复: sudo systemctl restart $TF_UNIT)"
 if [ "$IS_HEAD" = "1" ]; then
   ss -tln | grep -q "0.0.0.0:$MODEL_PORT " \
     && ok "端口 $MODEL_PORT 监听在 0.0.0.0 (局域网可达)" \
