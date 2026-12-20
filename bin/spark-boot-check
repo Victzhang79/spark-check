@@ -108,7 +108,43 @@ ss -tln | grep -q "$EXPECT_IP:$DASH_PORT " \
   && ok "LAN 转发: http://$EXPECT_IP:$DASH_PORT/" \
   || bad "LAN 转发未生效 (sudo systemctl restart dgx-dashboard-lan)"
 
-hdr "8. 定制工具"
+hdr "8. spark-attic 显示内存出借 + kho (2026-12-20 起生产组件)"
+# 双机各借 2044 MiB GB10 显示内存给 TensorFold KV pool; 驱动升级后 shim 需重新验证,
+# 未验证时 atticd 拒绝出借, start.sh SPARK_ATTIC=auto 自动回退普通显存(软降级非硬故障)。
+grep -q "kho=off" /proc/cmdline \
+  && ok "内核参数 kho=off 生效" \
+  || bad "kho=off 缺失! (attic/推理前提, 查 /etc/default/grub.d/nvidia-spark-kho.cfg 并重生成 grub)"
+if ! systemctl list-unit-files attic.service >/dev/null 2>&1; then
+  bad "attic.service 未安装 (spark-attic 已是生产组件, 重装见 runbook)"
+elif [ "$(systemctl is-active attic.service)" != "active" ]; then
+  bad "attic.service: $(systemctl is-active attic.service) (修复: sudo systemctl restart attic)"
+else
+  ok "attic.service: active"
+  ATTIC_JSON=$(cat /run/spark-attic/status.json 2>/dev/null)
+  if [ -z "$ATTIC_JSON" ]; then
+    bad "/run/spark-attic/status.json 缺失 (atticd 刚启动可稍后重查)"
+  else
+    ATTIC_VERDICT=$(echo "$ATTIC_JSON" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+lent=d.get("lent_mib",0); free=d.get("free_mib",0)
+drv=str(d.get("driver","?")); state=str(d.get("state","?"))
+if not d.get("validated"):
+    print("BAD|驱动 "+drv+" shim 未验证, attic 拒绝出借 (驱动升级后需重跑 install.sh 重验证)")
+elif state=="refusing":
+    print("BAD|atticd refusing: "+str(d.get("why","")))
+else:
+    print("OK|atticd "+state+": driver "+drv+" heap validated, lent "+str(lent)+" MiB / free "+str(free)+" MiB (lent=2044 表示推理已借用; 模型未运行时 lent=0 正常)")
+')
+    case "$ATTIC_VERDICT" in
+      OK\|*)  ok "${ATTIC_VERDICT#OK|}" ;;
+      BAD\|*) bad "${ATTIC_VERDICT#BAD|}" ;;
+      *)     bad "attic status 解析异常: $ATTIC_VERDICT" ;;
+    esac
+  fi
+fi
+
+hdr "9. 定制工具"
 [ -x /usr/local/bin/spark-gui ] && ok "spark-gui 开关在位" || bad "/usr/local/bin/spark-gui 丢失!"
 
 printf "\n==============================\n"
