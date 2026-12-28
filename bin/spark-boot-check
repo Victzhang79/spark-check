@@ -144,7 +144,22 @@ else:
   fi
 fi
 
-hdr "9. 定制工具"
+hdr "9. prepared 权重缓存体量 (C 档重建后须清理旧 hex, runbook 坑#14)"
+# 引擎每次重建生成新 <hex> 子目录(~100G), 旧的不自动清理; >1 份 = 有陈旧缓存, 保留最新删其余。
+for pdir in "$HOME"/.cache/dsv41-tensorfold/prepared-*/; do
+  [ -d "$pdir" ] || continue
+  pname=$(basename "$pdir")
+  HEX_N=$(find "$pdir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+  SIZE_M=$(du -sm "$pdir" 2>/dev/null | awk '{print $1}')
+  SIZE_G=$(( ${SIZE_M:-0} / 1024 ))
+  if [ "$HEX_N" -gt 1 ]; then
+    bad "$pname: $HEX_N 份 hex 共 ${SIZE_G}G — 有陈旧缓存! 保留最新(mtime 最新=当前 boot 使用), sudo 删除其余 (runbook 坑#14)"
+  else
+    ok "$pname: $HEX_N 份 (${SIZE_G}G), 无累积"
+  fi
+done
+
+hdr "10. 定制工具"
 [ -x /usr/local/bin/spark-gui ] && ok "spark-gui 开关在位" || bad "/usr/local/bin/spark-gui 丢失!"
 
 printf "\n==============================\n"
